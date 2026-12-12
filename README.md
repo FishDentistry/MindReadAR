@@ -41,8 +41,6 @@ MindReadAR comprises three primary technical components:
    * Uses these estimates to approximate the robot camera's FoV.
    * Visualizes the estimated FoV in AR to help the user understand what the robot is likely able to see.
 
-> **Terminology:** MindReadAR uses *object transfer* and *transfer intent recognition* to describe the research task. Existing implementation identifiers, including package names, filenames, and classifier labels such as `handoff` and `not_handoff`, are retained for compatibility.
-
 ---
 
 ## Contents
