@@ -1,45 +1,77 @@
-# UnitreeGo2HandoffIntentDetector
+# MindReadAR
 
-A collection of training and deployment resources for **human-to-robot handoff intent recognition**, **communication-free robot-belief estimation and AR pose guidance**, and **robot detection/tracking for augmented-reality field-of-view visualization**.
+**Epistemically informed augmented reality (AR) guidance for improving shared mental models and implicit communication in human–robot collaboration (HRC).**
 
-Although the current robot deployment is built around the **Unitree Go2**, the handoff intent recognition pipeline is intended to be applicable to other robots equipped with an RGB-D/depth camera.
+MindReadAR is a research system developed for HRI 2027 that helps people understand what a robot can perceive and how it is likely to interpret their actions during collaborative tasks. In particular, the system addresses the initiation of human-to-robot object transfers, where a person communicates their intent implicitly through body posture rather than through an explicit command.
 
----
+A person may intend to transfer an object without realizing that their body is outside the robot's field of view (FoV), or that their posture is unlikely to be interpreted by the robot as an attempt to initiate a transfer. MindReadAR addresses this mismatch by estimating and visualizing the robot's perceptual and interpretive state, and by providing actionable guidance to help the person communicate their intent more effectively.
+
+The central feature of MindReadAR is that **the AR-side system estimates the robot's likely perception and interpretation without requiring runtime communication with the robot**. Rather than receiving the robot's camera images or current recognition predictions, the system uses observations available to the AR system and a learned approximation of the robot's intent recognition model. The approximation is trained offline using supervision from the robot-side model.
+
+The research prototype uses a **Meta Quest 3** headset and a **Unitree Go2** quadruped robot equipped with an RGB-D camera. It was evaluated in a simulated hospital logistics scenario in which participants processed medication and specimen orders, including expedited transfers to the robot. A within-subjects study with 30 participants compared no guidance, FoV-only guidance, 2D guidance (including FoV visualization), and combined FoV and 3D pose guidance.
+
+This repository contains the Python model-training, inference, computer-vision, server, and ROS 2 deployment resources supporting MindReadAR. The instructions below document these components rather than the installation of the headset application itself.
+
+
+<p align="center">
+  <img src="assets/teaser.png" width="100%" alt="MindReadAR System Overview">
+</p>
+
 
 ## Overview
 
-This repository contains three primary components:
+MindReadAR comprises three primary technical components:
 
-1. **Robot-side handoff intent recognition**
+1. **Robot-side transfer intent recognition**
+   * Trains and deploys a binary classifier that estimates whether a human is attempting to initiate an object transfer to the robot.
+   * Uses RGB and depth information, with support for human body keypoints, head orientation, relative joint depth, image features, and object-related features.
+   * Includes a ROS 2 deployment node for inference from RGB-D camera topics.
+   * Provides the offline supervision used to train the AR-side robot-belief estimator.
+   * The current deployment uses a Unitree Go2, but the recognition pipeline is intended to be applicable to other robots equipped with RGB-D cameras.
 
-   * Trains and deploys a model that determines whether a human is currently attempting to hand an object to a robot.
-   * Uses RGB and depth information.
-   * Supports multiple feature configurations including human keypoints, head pose, image features, and object-related information.
-   * Includes a ROS 2 deployment node for running the trained model from RGB-D camera topics.
-   * The current robot platform is a Unitree Go2, but the recognition model is not inherently Go2-specific.
-
-2. **Quest-side robot-belief estimation and pose guidance**
-
-   * Trains a model that estimates how the robot-side handoff recognizer is likely to interpret the human.
-   * At runtime, this model operates from **Meta Quest 3 body-joint data without communicating with the robot**.
-   * If the estimated robot interpretation indicates that the user's current pose is unlikely to be understood as a handoff, the system can  perform a counterfactual search for a small pose change that increases the predicted handoff probability. This change can be visualized in AR as 3D guidance or textual guidance using PoseFix/PoseScript.
+2. **Quest-side robot-belief estimation and counterfactual pose guidance**
+   * Trains a model to estimate the recognition probability that the robot-side transfer intent recognizer would assign to the human's current pose.
+   * At runtime, this estimate is derived from body-joint data available to the Meta Quest 3, without communicating with the robot.
+   * If the estimated recognition probability is low, the system can perform a counterfactual search for a small pose change predicted to make the user's intent more recognizable to the robot.
+   * The resulting target pose can be communicated through 3D AR guidance or textual guidance generated using PoseFix/PoseScript.
 
 3. **Unitree Go2 detection, tracking, and FoV estimation**
-
-   * Detects and tracks the Unitree Go2 from imagery available to the AR system.
+   * Detects and tracks the Unitree Go2 using imagery available to the AR system.
    * Estimates the robot's location and forward direction from its motion.
-   * Uses this to supports estimation of the robot camera's field of view.
-   * The resulting FoV can be visualized in AR on the Meta Quest 3 to help the user understand what the robot is likely able to see.
+   * Uses these estimates to approximate the robot camera's FoV.
+   * Visualizes the estimated FoV in AR to help the user understand what the robot is likely able to see.
 
+> **Terminology:** MindReadAR uses *object transfer* and *transfer intent recognition* to describe the research task. Existing implementation identifiers, including package names, filenames, and classifier labels such as `handoff` and `not_handoff`, are retained for compatibility.
 
 ---
 
-# Repository Structure
+## Contents
+
+- [Repository structure](#repository-structure)
+- [System components](#1-robot-side-transfer-intent-recognition)
+- [Requirements](#requirements)
+- [Main Python installation](#main-python-installation)
+- [Installing PoseScript / PoseFix](#installing-posescript--posefix)
+- [ROS 2 setup](#ros-2-transfer-intent-recognition-setup)
+- [Running robot-side recognition](#running-robot-side-transfer-intent-recognition)
+- [Running the AR-side server](#running-the-ar-side-server)
+- [Model training](#training-the-robot-side-transfer-intent-model)
+- [OSTrack](#ostrack)
+- [Model and weight files](#model-and-weight-files)
+- [Dependency organization](#dependency-organization)
+- [Typical deployment installation](#typical-deployment-installation)
+- [Typical runtime](#typical-runtime)
+- [Troubleshooting](#troubleshooting)
+- [External code and acknowledgments](#external-code-and-acknowledgments)
+
+---
+
+## Repository Structure
 
 The repository is organized approximately as follows:
 
 ```text
-UnitreeGo2HandoffIntentDetector/
+MindReadAR/
 │
 ├── model_training_and_implementation/
 │   ├── model_training/
@@ -72,9 +104,9 @@ UnitreeGo2HandoffIntentDetector/
 
 ---
 
-# 1. Robot-Side Handoff Intent Recognition
+## 1. Robot-Side Transfer Intent Recognition
 
-The handoff intent recognition pipeline determines whether a person is currently attempting to hand an object to a robot.
+The robot-side transfer intent recognition pipeline estimates whether a person is currently attempting to initiate an object transfer to the robot. This is the robot’s own recognition model, not the AR-side approximation of it.
 
 The current implementation operates on RGB-D observations and can combine features derived from:
 
@@ -96,13 +128,13 @@ or:
 not_handoff
 ```
 
-with an associated confidence score.
+with an associated confidence score. These are the existing implementation labels for transfer intent and no transfer intent, respectively.
 
 ---
 
-## Handoff Model Implementation
+### Transfer Intent Model Implementation
 
-The handoff-model source code is primarily located under:
+The transfer intent model source code is primarily located under:
 
 ```text
 model_training_and_implementation/src/
@@ -122,7 +154,7 @@ Model training resources are under:
 model_training_and_implementation/model_training/
 ```
 
-Trained handoff-model checkpoints are stored under:
+Trained transfer intent model checkpoints are stored under:
 
 ```text
 model_training_and_implementation/outputs/hand_intent_mlp_weights/
@@ -132,7 +164,7 @@ with separate directories for different feature configurations.
 
 ---
 
-## Head-Pose Estimation Attribution
+### Head-Pose Estimation Attribution
 
 Part of the head-pose estimation implementation used by this repository is **modified from code associated with**:
 
@@ -142,7 +174,6 @@ Part of the head-pose estimation implementation used by this repository is **mod
 Paper:
 
 https://arxiv.org/abs/2007.09945
-
 
 The head-pose implementation in this repository has been modified for integration with the perception and inference pipeline used here and should not be considered an entirely original head-pose implementation.
 
@@ -162,50 +193,60 @@ Users interested in the original method should refer to the paper and its associ
 
 ---
 
-# 2. Quest-Side Robot-Belief Estimation and Pose Guidance
+## 2. Quest-Side Robot-Belief Estimation and Pose Guidance
 
-The second major component estimates how the **robot's handoff recognition model is likely to interpret the human**.
+The second major component estimates how the **robot’s transfer intent recognition model is likely to interpret the human**. Its output is an estimate of the robot’s recognition probability, rather than an independent estimate of the human’s true intent.
 
 This enables the AR system to reason about the robot's likely belief without requiring runtime communication between the Meta Quest 3 and the robot.
 
 The high-level architecture is:
 
 ```text
-Robot-side handoff recognizer
-             │
-             │ offline supervision / training
-             ▼
-        Quest 3 application
-             │
-             │ Quest 3 body joints at runtime
-             ▼
-    Robot belief estimator
-             │
-             ▼
-Pose-change optimization
-             │
-             ▼
-Human-readable AR guidance
+OFFLINE TRAINING
+
+Robot RGB-D observations           Quest 3 body joints
+            │                               │
+            ▼                               │
+Robot-side intent recognizer                │
+            │                               │
+            ▼                               ▼
+  Recognition probabilities ───► Train robot-belief estimator
+
+AR-SIDE RUNTIME (NO ROBOT COMMUNICATION)
+
+Quest 3 body joints
+            │
+            ▼
+Trained robot-belief estimator
+            │
+            ▼
+Estimated robot recognition probability
+            │
+            ▼
+Counterfactual pose optimization
+            │
+            ▼
+3D pose guidance / textual corrections
 ```
 
-During training, the estimator can learn to approximate the behavior of the robot-side handoff recognition model.
+During offline training, body-joint observations from the Quest 3 are paired with recognition probabilities produced by the robot-side model from corresponding RGB-D observations. The robot-side model acts as a teacher, and the AR-side estimator learns to approximate its output using the more limited headset observations.
 
 During deployment, however, the Quest-side model does **not** require the robot to transmit:
 
 * its current classifier output;
 * its camera observations;
 * its internal model state; or
-* its current handoff belief.
+* its current belief about the human’s transfer intent.
 
 Instead, inference is performed from body-joint information available from the Quest 3.
 
 ---
 
-## Pose Guidance
+### Pose Guidance
 
-If the belief estimator model predicts that the robot is unlikely to interpret the user's current pose as a handoff, the guidance pipeline can search for a small perturbation to the user's current body pose that increases the predicted handoff probability.
+If the robot-belief estimator predicts that the robot is unlikely to recognize the user’s current pose as an attempt to initiate an object transfer, the guidance pipeline can search for a small, feasible perturbation that increases the estimated recognition probability. The counterfactual optimizer searches over hand displacements, penalizes unnecessary movement, and reconstructs the arm pose using FABRIK. Candidate poses are evaluated using the AR-side estimator rather than by querying the robot.
 
-The resulting target pose can then be communicated to the user through AR guidance.
+The resulting target pose can then be communicated to the user through 3D AR pose guidance or textual corrections generated using PoseFix. The predicted improvement is an estimate of the robot’s response, not a guarantee that the robot will recognize the adjusted pose.
 
 Relevant code is located under:
 
@@ -229,9 +270,9 @@ quest_hand_intent_model_est/model_training/
 
 ---
 
-# 3. Unitree Go2 Detection, Tracking, and FoV Estimation
+## 3. Unitree Go2 Detection, Tracking, and FoV Estimation
 
-The third component detects and tracks the Unitree Go2 so that the AR system can estimate the robot's pose and visualize its approximate camera field of view in AR.
+The third component detects and tracks the Unitree Go2 so that the AR system can estimate the robot’s pose and visualize its approximate camera field of view (FoV). This provides perceptual awareness complementary to pose guidance: even a recognizable transfer pose may be ineffective if the relevant body parts are outside the robot’s view.
 
 Relevant code is primarily located under:
 
@@ -269,9 +310,9 @@ The overall tracking and FoV approach can be adapted to another robot by replaci
 
 ---
 
-# Requirements
+## Requirements
 
-## Python
+### Python
 
 The repository is developed using:
 
@@ -289,7 +330,7 @@ python3.9 --version
 
 ---
 
-## GPU
+### GPU
 
 A CUDA-capable GPU is strongly recommended for the machine-learning and computer-vision components.
 
@@ -301,18 +342,18 @@ Do not manually reproduce the individual `nvidia-*` packages shown by `pip list`
 
 ---
 
-# Main Python Installation
+## Main Python Installation
 
-## 1. Clone the Repository
+### 1. Clone the Repository
 
 ```bash
 git clone <REPOSITORY_URL>
-cd UnitreeGo2HandoffIntentDetector
+cd MindReadAR
 ```
 
 ---
 
-## 2. Create a Python 3.9 Environment
+### 2. Create a Python 3.9 Environment
 
 For example:
 
@@ -333,7 +374,7 @@ If using Conda or another environment manager, an equivalent Python 3.9 environm
 
 ---
 
-## 3. Install PyTorch
+### 3. Install PyTorch
 
 Install a PyTorch/TorchVision build compatible with the CUDA version available on the system.
 
@@ -347,7 +388,7 @@ python -c "import torch; print(torch.__version__); print(torch.cuda.is_available
 
 ---
 
-## 4. Install the Main Repository
+### 4. Install the Main Repository
 
 From the root of this repository:
 
@@ -367,7 +408,7 @@ servers
 shared
 ```
 
-Verify that the main handoff-model package is visible:
+Verify that the main transfer intent model package is visible:
 
 ```bash
 python -c "import model_training_and_implementation; print('Import successful')"
@@ -375,7 +416,7 @@ python -c "import model_training_and_implementation; print('Import successful')"
 
 ---
 
-# Installing PoseScript / PoseFix
+## Installing PoseScript / PoseFix
 
 The pose-guidance pipeline uses the rule-based **PoseFix** comparative pipeline contained in the external [PoseScript repository](https://github.com/naver/posescript).
 
@@ -387,7 +428,7 @@ The PoseFix rule-based pipeline does not require a pretrained PoseFix model chec
 
 ---
 
-## 1. Clone PoseScript
+### 1. Clone PoseScript
 
 Navigate to the location where external repositories are stored:
 
@@ -411,7 +452,7 @@ from text2pose.posefix.correcting import main
 
 ---
 
-## 2. Use the Tested PoseScript Version
+### 2. Use the Tested PoseScript Version
 
 For reproducibility, a specific tested PoseScript commit should ideally be used:
 
@@ -429,12 +470,12 @@ Once the final version used by this project has been established, replace `<TEST
 
 ---
 
-## 3. Install PoseScript Without Replacing PyTorch
+### 3. Install PoseScript Without Replacing PyTorch
 
 Activate the same Python environment used by the main repository:
 
 ```bash
-source /path/to/UnitreeGo2HandoffIntentDetector/.venv/bin/activate
+source /path/to/MindReadAR/.venv/bin/activate
 ```
 
 From the PoseScript root:
@@ -481,9 +522,9 @@ PoseFix imported successfully
 
 ---
 
-## 4. Make the Optional Contact Dependency Lazy
+### 4. Make the Optional Contact Dependency Lazy
 
-PoseFix supports contact-based descriptions, but this project's handoff-guidance integration does not use contact codes.
+PoseFix supports contact-based descriptions, but MindReadAR’s pose-guidance integration does not use contact codes.
 
 The pipeline is called with:
 
@@ -558,9 +599,9 @@ python -c "from text2pose.posefix.correcting import main; print('PoseFix importe
 
 ---
 
-# ROS 2 Handoff-Detection Setup
+## ROS 2 Transfer Intent Recognition Setup
 
-The robot-side handoff recognizer can be deployed as a ROS 2 node.
+The robot-side transfer intent recognizer can be deployed as a ROS 2 node.
 
 The ROS package is located at:
 
@@ -582,7 +623,7 @@ ROS 2 Foxy
 
 ---
 
-## Python 3.9 and ROS 2 Foxy
+### Python 3.9 and ROS 2 Foxy
 
 The Python components in this repository use Python 3.9.
 
@@ -604,7 +645,7 @@ How this is configured may depend on the ROS installation on the target robot co
 
 ---
 
-## 1. Source ROS 2
+### 1. Source ROS 2
 
 ```bash
 source /opt/ros/foxy/setup.bash
@@ -612,7 +653,7 @@ source /opt/ros/foxy/setup.bash
 
 ---
 
-## 2. Install ROS Dependencies
+### 2. Install ROS Dependencies
 
 If `rosdep` is configured:
 
@@ -644,7 +685,7 @@ These are intentionally kept separate from the normal Python dependencies in the
 
 ---
 
-## 3. Build the ROS Package
+### 3. Build the ROS Package
 
 From the root of this repository:
 
@@ -680,7 +721,7 @@ A new terminal will need to source the environment again.
 
 ---
 
-## 4. Verify the ROS Package
+### 4. Verify the ROS Package
 
 ```bash
 ros2 pkg list | grep ros_handoff_detection
@@ -694,7 +735,7 @@ ros2 pkg executables ros_handoff_detection
 
 ---
 
-# Running Robot-Side Handoff Recognition
+## Running Robot-Side Transfer Intent Recognition
 
 The current ROS node is located under:
 
@@ -723,7 +764,7 @@ If the executable name changes, check the currently registered executables with:
 ros2 pkg executables ros_handoff_detection
 ```
 
-The handoff classifier produces a binary prediction:
+The transfer intent classifier produces a binary prediction using the existing implementation labels:
 
 ```text
 handoff
@@ -739,7 +780,7 @@ together with a confidence score.
 
 ---
 
-# Running the Server
+## Running the AR-Side Server
 
 The primary server implementation is:
 
@@ -758,7 +799,7 @@ The server integrates the higher-level components needed for the AR-side system,
 
 * Quest body-joint processing
 * Robot-belief estimation
-* Handoff pose assessment
+* Transfer intent pose assessment
 * Pose guidance
 * Robot detection/tracking information
 
@@ -766,7 +807,7 @@ Depending on which functionality is enabled, the relevant trained models and ext
 
 ---
 
-# Training the Robot-Side Handoff Model
+## Training the Robot-Side Transfer Intent Model
 
 Training code is under:
 
@@ -819,7 +860,7 @@ with directories corresponding to the selected model configuration.
 
 ---
 
-# Training the Robot-Belief Estimator
+## Training the Robot-Belief Estimator
 
 Training resources for the robot belief estimator are located under:
 
@@ -833,15 +874,15 @@ The primary training entry point is:
 python -m quest_hand_intent_model_est.model_training.train_quest_hand_int_est_mlp
 ```
 
-The purpose of this model is not simply to independently recognize a handoff.
+The purpose of this model is not simply to independently recognize a human’s transfer intent.
 
-Instead, it is trained to estimate the output of the **robot-side handoff recognition system** from the body-joint information available to the Quest.
+Instead, it is trained to estimate the output of the **robot-side transfer intent recognition system** from the body-joint information available to the Quest.
 
 The resulting estimator can therefore approximate the robot's interpretation at deployment time without receiving information from the robot.
 
 ---
 
-# Training the Unitree Go2 Detector
+## Training the Unitree Go2 Detector
 
 Go2 detector training resources are located under:
 
@@ -861,7 +902,7 @@ The current detector is specifically trained for the Unitree Go2. To use the FoV
 
 ---
 
-# OSTrack
+## OSTrack
 
 OSTrack-related code is included under:
 
@@ -883,11 +924,11 @@ are only needed for OSTrack development or evaluation and are not necessarily re
 
 ---
 
-# Model and Weight Files
+## Model and Weight Files
 
 Several components require trained weights or pretrained resources.
 
-## Handoff Intent Models
+### Transfer Intent Models
 
 Stored under:
 
@@ -905,7 +946,7 @@ with the MLP checkpoint inside the configuration directory.
 
 ---
 
-## Head-Pose Weights
+### Head-Pose Weights
 
 Resources associated with the modified Kwan et al. head-pose implementation are located under:
 
@@ -915,7 +956,7 @@ model_training_and_implementation/kwan_pretrained_weights/
 
 ---
 
-## Go2 Detector / Tracker Weights
+### Go2 Detector / Tracker Weights
 
 The robot detection/tracking pipeline also requires its corresponding detector and tracker weights.
 
@@ -923,7 +964,7 @@ Ensure the expected files are available at the paths configured by the relevant 
 
 ---
 
-## Downloaded Pretrained Models
+### Downloaded Pretrained Models
 
 Some components use pretrained models from libraries such as Hugging Face or TorchVision.
 
@@ -933,11 +974,11 @@ A machine being deployed without Internet access should therefore have all requi
 
 ---
 
-# Dependency Organization
+## Dependency Organization
 
 This repository intentionally separates several categories of dependencies.
 
-## Main Python Dependencies
+### Main Python Dependencies
 
 Normal project dependencies are managed from:
 
@@ -953,7 +994,7 @@ pip install -e .
 
 ---
 
-## ROS Dependencies
+### ROS Dependencies
 
 ROS-specific dependencies are declared in:
 
@@ -975,7 +1016,7 @@ message_filters
 
 ---
 
-## PoseScript / PoseFix
+### PoseScript / PoseFix
 
 PoseScript remains an external repository and is installed separately with:
 
@@ -989,15 +1030,15 @@ This prevents PoseScript's original dependency configuration from modifying the 
 
 ---
 
-# Typical Deployment Installation
+## Typical Deployment Installation
 
 A machine intended to run the complete system can be configured approximately as follows.
 
-## 1. Main Repository
+### 1. Main Repository
 
 ```bash
 git clone <REPOSITORY_URL>
-cd UnitreeGo2HandoffIntentDetector
+cd MindReadAR
 
 python3.9 -m venv .venv
 source .venv/bin/activate
@@ -1011,7 +1052,7 @@ pip install -e .
 
 ---
 
-## 2. PoseScript
+### 2. PoseScript
 
 In the same Python environment:
 
@@ -1037,12 +1078,12 @@ python -c "from text2pose.posefix.correcting import main; print('PoseFix importe
 
 ---
 
-## 3. ROS Package
+### 3. ROS Package
 
 Return to the main repository:
 
 ```bash
-cd /path/to/UnitreeGo2HandoffIntentDetector
+cd /path/to/MindReadAR
 ```
 
 Source ROS:
@@ -1077,23 +1118,23 @@ source install/setup.bash
 
 ---
 
-# Typical Runtime
+## Typical Runtime
 
 The main user-facing components can be run in separate terminals.
 
-## Server
+### Server
 
 ```bash
-cd /path/to/UnitreeGo2HandoffIntentDetector
+cd /path/to/MindReadAR
 source .venv/bin/activate
 
 python -m servers.check_current_handoff_pose_server
 ```
 
-## Robot-Side ROS Handoff Detector
+### Robot-Side ROS Transfer Intent Detector
 
 ```bash
-cd /path/to/UnitreeGo2HandoffIntentDetector
+cd /path/to/MindReadAR
 
 source /opt/ros/foxy/setup.bash
 source install/setup.bash
@@ -1109,9 +1150,9 @@ ros2 pkg executables ros_handoff_detection
 
 ---
 
-# Troubleshooting
+## Troubleshooting
 
-## `ModuleNotFoundError: model_training_and_implementation`
+### `ModuleNotFoundError: model_training_and_implementation`
 
 Install the root repository into the active Python environment:
 
@@ -1127,7 +1168,7 @@ python -c "import model_training_and_implementation"
 
 ---
 
-## `ModuleNotFoundError: text2pose`
+### `ModuleNotFoundError: text2pose`
 
 Make sure PoseScript was installed into the same environment:
 
@@ -1144,7 +1185,7 @@ python -c "import text2pose; print(text2pose.__file__)"
 
 ---
 
-## PoseFix fails with a contact-related import error
+### PoseFix fails with a contact-related import error
 
 If the error refers to:
 
@@ -1156,7 +1197,7 @@ format_contact_info
 
 apply the lazy contact-import change described in the PoseScript installation section.
 
-The handoff-guidance application uses:
+The MindReadAR pose-guidance application uses:
 
 ```python
 use_contact_codes=False
@@ -1166,7 +1207,7 @@ and does not require these optional contact-processing dependencies.
 
 ---
 
-## `Package 'ros_handoff_detection' not found`
+### `Package 'ros_handoff_detection' not found`
 
 Make sure the workspace has been built:
 
@@ -1188,7 +1229,7 @@ ros2 pkg list | grep ros_handoff_detection
 
 ---
 
-## `ModuleNotFoundError: rclpy`
+### `ModuleNotFoundError: rclpy`
 
 First source ROS:
 
@@ -1208,7 +1249,7 @@ The ROS Python environment and the machine-learning Python environment will need
 
 ---
 
-## CUDA / PyTorch Problems
+### CUDA / PyTorch Problems
 
 Check the active PyTorch installation:
 
@@ -1224,7 +1265,7 @@ If CUDA is unavailable unexpectedly, verify that:
 
 ---
 
-## OpenCV Conflicts
+### OpenCV Conflicts
 
 Avoid installing both:
 
@@ -1256,11 +1297,11 @@ python -c "import cv2; print(cv2.__version__)"
 
 ---
 
-# External Code and Acknowledgments
+## External Code and Acknowledgments
 
 This repository incorporates or builds on several external research/code resources.
 
-## Kwan et al. Handoff Recognition / Head-Pose Code
+### Kwan et al. Handoff Recognition / Head-Pose Code
 
 The head-pose estimation implementation used here is modified from code associated with:
 
@@ -1274,7 +1315,7 @@ https://arxiv.org/abs/2007.09945
 
 Please refer to the original project for the corresponding license and attribution requirements.
 
-## PoseScript / PoseFix
+### PoseScript / PoseFix
 
 Pose-based correction generation uses components from the PoseScript project:
 
@@ -1282,9 +1323,8 @@ https://github.com/naver/posescript
 
 PoseScript is maintained as a separate external dependency and is not redistributed as part of this repository.
 
-## OSTrack
+### OSTrack
 
 The robot-tracking subsystem includes OSTrack-related code and resources.
 
 Users should consult the corresponding upstream OSTrack project and license when redistributing or modifying those components.
-
