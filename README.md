@@ -14,7 +14,7 @@ This repository contains the Python model-training, inference, computer-vision, 
 
 
 <p align="center">
-  <img src="assets/teaser.png" width="100%" alt="MindReadAR System Overview">
+  <img src="./assets/teaser.png" width="95%" alt="MindReadAR System Overview">
 </p>
 
 
